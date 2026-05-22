@@ -43,29 +43,59 @@ USEFUL COMBO
       --set Application=HealthBot
 """
 import boto3
+from botocore.exceptions import ClientError
 
 from commands._common import parse_kv
 
 
 def _to_tags(set_args):
     """Convert ['k1=v1', 'k2=v2'] to [{'Key':'k1','Value':'v1'}, ...]."""
-    raise NotImplementedError("TODO: implement _to_tags using parse_kv")
+    tags = []
+    for arg in set_args:
+        k, v = parse_kv(arg)
+        tags.append({"Key": k, "Value": v})
+    return tags
 
 
 def _tag_ec2(rid, tags):
-    raise NotImplementedError("TODO: implement _tag_ec2 using create_tags")
+    ec2 = boto3.client("ec2")
+    ec2.create_tags(Resources=[rid], Tags=tags)
 
 
 def _tag_rds(rid, tags):
-    raise NotImplementedError("TODO: implement _tag_rds — remember to fetch ARN first")
+    rds = boto3.client("rds")
+    # Fetch ARN first
+    db_info = rds.describe_db_instances(DBInstanceIdentifier=rid)["DBInstances"][0]
+    arn = db_info["DBInstanceArn"]
+    # Add tags using ARN
+    rds.add_tags_to_resource(ResourceName=arn, Tags=tags)
 
 
 def _tag_s3(rid, tags):
-    raise NotImplementedError("TODO: implement _tag_s3 — MERGE with existing tags, don't replace")
+    s3 = boto3.client("s3")
+    # Get existing tags
+    try:
+        existing_response = s3.get_bucket_tagging(Bucket=rid)
+        existing_tags = existing_response.get("TagSet", [])
+    except ClientError:
+        # No tagging config exists yet
+        existing_tags = []
+    
+    # Merge with new tags (new tags override existing ones with same key)
+    existing_dict = {tag["Key"]: tag["Value"] for tag in existing_tags}
+    for tag in tags:
+        existing_dict[tag["Key"]] = tag["Value"]
+    
+    # Convert back to TagSet format
+    merged_tags = [{"Key": k, "Value": v} for k, v in existing_dict.items()]
+    
+    # Put merged tags
+    s3.put_bucket_tagging(Bucket=rid, Tagging={"TagSet": merged_tags})
 
 
 def _tag_volume(rid, tags):
-    raise NotImplementedError("TODO: implement _tag_volume using create_tags")
+    ec2 = boto3.client("ec2")
+    ec2.create_tags(Resources=[rid], Tags=tags)
 
 
 DISPATCH = {
@@ -84,4 +114,8 @@ def run(args):
         args.id    — resource identifier
         args.set   — list[str], each "key=value"
     """
-    raise NotImplementedError("TODO: implement run() — see module docstring")
+    tags = _to_tags(args.set)
+    DISPATCH[args.type](args.id, tags)
+    # Print confirmation
+    tag_strs = [f"{tag['Key']}={tag['Value']}" for tag in tags]
+    print(f"Applied {len(tags)} tag(s) to {args.type} {args.id}: {', '.join(tag_strs)}")

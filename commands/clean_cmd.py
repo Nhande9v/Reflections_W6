@@ -46,7 +46,39 @@ from commands._common import parse_kv
 
 def _find_targets(tag_key, tag_val):
     """Return {"ec2": [...], "volume": [...]} matching tag in non-terminal state."""
-    raise NotImplementedError("TODO: implement _find_targets — see test_clean.py")
+    ec2 = boto3.client("ec2")
+    targets = {"ec2": [], "volume": []}
+    
+    # Find EC2 instances matching tag, skip terminal states
+    paginator = ec2.get_paginator("describe_instances")
+    for page in paginator.paginate():
+        for reservation in page["Reservations"]:
+            for instance in reservation["Instances"]:
+                state = instance["State"]["Name"]
+                # Skip terminated/shutting-down
+                if state in ("terminated", "shutting-down"):
+                    continue
+                
+                # Check tags
+                tags = {tag["Key"]: tag["Value"] for tag in instance.get("Tags", [])}
+                if tags.get(tag_key) == tag_val:
+                    targets["ec2"].append(instance["InstanceId"])
+    
+    # Find EBS volumes matching tag, skip in-use
+    paginator = ec2.get_paginator("describe_volumes")
+    for page in paginator.paginate():
+        for volume in page["Volumes"]:
+            state = volume["State"]
+            # Skip in-use volumes
+            if state == "in-use":
+                continue
+            
+            # Check tags
+            tags = {tag["Key"]: tag["Value"] for tag in volume.get("Tags", [])}
+            if tags.get(tag_key) == tag_val:
+                targets["volume"].append(volume["VolumeId"])
+    
+    return targets
 
 
 def run(args):
@@ -56,4 +88,33 @@ def run(args):
         args.tag    — "key=value" string (REQUIRED)
         args.apply  — bool, must be True to actually delete (default False = dry-run)
     """
-    raise NotImplementedError("TODO: implement run() — see module docstring")
+    # Parse the tag
+    tag_key, tag_val = parse_kv(args.tag)
+    
+    # Find targets
+    targets = _find_targets(tag_key, tag_val)
+    total = len(targets["ec2"]) + len(targets["volume"])
+    
+    if total == 0:
+        print("Nothing to clean.")
+        return
+    
+    # Print plan
+    print(f"Found {len(targets['ec2'])} EC2 + {len(targets['volume'])} volumes matching {tag_key}={tag_val}")
+    if targets["ec2"]:
+        print(f"  EC2: {', '.join(targets['ec2'][:5])}" + ("..." if len(targets["ec2"]) > 5 else ""))
+    if targets["volume"]:
+        print(f"  Volumes: {', '.join(targets['volume'][:5])}" + ("..." if len(targets["volume"]) > 5 else ""))
+    
+    if not args.apply:
+        print("(dry-run — pass --apply to actually delete)")
+        return
+    
+    # Actually delete
+    ec2 = boto3.client("ec2")
+    for iid in targets["ec2"]:
+        ec2.terminate_instances(InstanceIds=[iid])
+    for vid in targets["volume"]:
+        ec2.delete_volume(VolumeId=vid)
+    
+    print(f"Terminated {len(targets['ec2'])} EC2 + {len(targets['volume'])} volumes")

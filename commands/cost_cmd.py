@@ -66,4 +66,48 @@ def run(args):
         args.tag   — "key=value" string (REQUIRED)
         args.days  — int, default 7
     """
-    raise NotImplementedError("TODO: implement cost — see module docstring")
+    # Parse the tag
+    tag_key, tag_value = parse_kv(args.tag)
+    days = args.days
+    
+    # Calculate date range
+    end_date = date.today()
+    start_date = end_date - timedelta(days=days)
+    
+    # Format dates as YYYY-MM-DD strings
+    start_str = start_date.isoformat()
+    end_str = end_date.isoformat()
+    
+    # Query Cost Explorer
+    ce = boto3.client("ce")
+    response = ce.get_cost_and_usage(
+        TimePeriod={"Start": start_str, "End": end_str},
+        Granularity="DAILY",
+        Metrics=["UnblendedCost"],
+        Filter={"Tags": {"Key": tag_key, "Values": [tag_value]}},
+        GroupBy=[{"Type": "DIMENSION", "Key": "SERVICE"}],
+    )
+    
+    # Aggregate costs by service
+    service_costs = defaultdict(float)
+    for result in response.get("ResultsByTime", []):
+        for group in result.get("Groups", []):
+            service_name = group["Keys"][0]
+            cost = float(group["Metrics"]["UnblendedCost"]["Amount"])
+            service_costs[service_name] += cost
+    
+    # Sort by cost descending
+    sorted_services = sorted(service_costs.items(), key=lambda x: x[1], reverse=True)
+    total_cost = sum(cost for _, cost in sorted_services)
+    
+    # Print header
+    print(f"Cost for {tag_key}={tag_value} over last {days} days ({start_str} → {end_str}):")
+    print("-" * 60)
+    
+    # Print services
+    for service, cost in sorted_services:
+        print(f"  {service:<50} $ {cost:>8.2f}")
+    
+    # Print total
+    print("-" * 60)
+    print(f"  {'TOTAL':<50} $ {total_cost:>8.2f}")
